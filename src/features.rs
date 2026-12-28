@@ -24,6 +24,7 @@ pub fn confirm(msg: &str) -> bool {
 
 impl AppController {
     pub fn rebuild(&mut self) {
+        settings_window::dismiss();
         if let Some(p) = self.popup.take() {
             p.close();
         }

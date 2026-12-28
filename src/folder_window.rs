@@ -492,6 +492,17 @@ impl FolderWindow {
                 || inner.folder.custom_size != folder.custom_size
                 || inner.scale != scale;
             let effective_style = global_style.with_override(folder.style_override.as_ref());
+            // Timing changes don't alter the resting card. Avoid a GPU present
+            // on every desktop card for every movement of a duration slider.
+            let visual_changed = inner.style
+                != GlassStyle {
+                    motion: inner.style.motion,
+                    open_on_click: inner.style.open_on_click,
+                    ..effective_style
+                }
+                || inner.folder.title != folder.title
+                || inner.folder.items != folder.items
+                || inner.folder.directory != folder.directory;
             let (x, y) = (inner.folder.x, inner.folder.y);
             inner.folder = folder;
             inner.folder.x = x;
@@ -503,7 +514,7 @@ impl FolderWindow {
             inner.style = effective_style;
             if layout_changed {
                 inner.apply_layout_and_resize();
-            } else {
+            } else if visual_changed {
                 inner.redraw();
             }
         }
@@ -906,6 +917,14 @@ unsafe extern "system" fn folder_wndproc(
                 return LRESULT(0);
             }
 
+            if inner.style.open_on_click
+                && !inner.editing
+                && !inner.render_state.resize_mode
+                && matches!(hit, Some(CardHit::Item(_) | CardHit::Background))
+            {
+                post_action(AppAction::OpenPopup(inner.folder.id.clone()));
+                return LRESULT(0);
+            }
             match hit {
                 Some(CardHit::Item(idx)) => {
                     if let Some(item) = inner.folder.items.get(idx) {
@@ -1148,8 +1167,8 @@ unsafe fn show_folder_context_menu(
     }
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(menu, MF_STRING, 40, w!("Folder Tint Override…"));
-    let _ = AppendMenuW(menu, MF_STRING, 41, w!("Global Appearance Settings…"));
+    let _ = AppendMenuW(menu, MF_STRING, 40, w!("Folder Settings…"));
+    let _ = AppendMenuW(menu, MF_STRING, 41, w!("Global Settings…"));
     let _ = AppendMenuW(menu, MF_STRING, 42, w!("New Folder"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, 49, w!("Delete Folder"));

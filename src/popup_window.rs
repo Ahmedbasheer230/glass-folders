@@ -82,10 +82,12 @@ impl PopupInner {
     fn begin_close(&mut self) {
         if !self.is_closing {
             self.is_closing = true;
-            self.surface
-                .animate_popup_close(self.origin_offset_px.0, self.origin_offset_px.1);
-            unsafe {
-                let _ = SetTimer(self.hwnd, POPUP_TIMER_CLOSE, 175, None);
+            self.stop_anim();
+            let ms = self
+                .surface
+                .animate_popup(self.style.motion, self.origin_offset_px, true);
+            if ms == 0 || unsafe { SetTimer(self.hwnd, POPUP_TIMER_CLOSE, ms + 16, None) } == 0 {
+                post_action(AppAction::DestroyPopupNow(self.hwnd));
             }
         }
     }
@@ -305,8 +307,7 @@ impl PopupWindow {
                 windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
             );
 
-            // Compute vector from popup's center to parent folder's center so DWM
-            // Composition smoothly expands OUT OF the folder and shrinks BACK INTO it.
+            // The compositor pivots around the card, even near screen edges.
             let popup_cx = clamped_x as f32 + px_w as f32 * 0.5;
             let popup_cy = clamped_y as f32 + px_h as f32 * 0.5;
             let origin_dx_px =
@@ -318,7 +319,10 @@ impl PopupWindow {
 
             let mut popup_style = style;
             popup_style.corner_radius = style.corner_radius.min(28.0);
-            let surface = GlassSurface::new(&gfx, hwnd, dpi_scale).ok()?;
+            let Ok(surface) = GlassSurface::new(&gfx, hwnd, dpi_scale) else {
+                let _ = DestroyWindow(hwnd);
+                return None;
+            };
 
             let folder_id = folder.id.clone();
             let mut inner = PopupInner {
@@ -348,7 +352,9 @@ impl PopupWindow {
                 target_scroll_y: 0.0,
             };
             inner.redraw();
-            inner.surface.animate_popup_open(origin_dx_px, origin_dy_px);
+            inner
+                .surface
+                .animate_popup(inner.style.motion, inner.origin_offset_px, false);
 
             let inner_ptr = Box::into_raw(Box::new(RefCell::new(inner)));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner_ptr as isize);
@@ -386,6 +392,10 @@ impl PopupWindow {
         }
     }
 
+    pub fn closing(&self) -> bool {
+        unsafe { (*self.inner_ptr).try_borrow().is_ok_and(|p| p.is_closing) }
+    }
+
     pub fn start_close(&self) {
         unsafe {
             if !self.inner_ptr.is_null() {
@@ -417,15 +427,28 @@ unsafe extern "system" fn popup_wndproc(
     }
     let cell = &*ptr;
 
+    if matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+    ) && cell.try_borrow().is_ok_and(|p| p.is_closing)
+    {
+        return LRESULT(0);
+    }
     match msg {
         windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
-            post_action(AppAction::ClosePopup);
+            post_action(AppAction::ClosePopup(hwnd));
             return LRESULT(0);
         }
         WM_TIMER => {
             if wparam.0 == POPUP_TIMER_CLOSE {
                 let _ = KillTimer(hwnd, POPUP_TIMER_CLOSE);
-                post_action(AppAction::DestroyPopupNow);
+                post_action(AppAction::DestroyPopupNow(hwnd));
                 return LRESULT(0);
             }
             if wparam.0 == POPUP_TIMER_ANIM {
@@ -459,7 +482,7 @@ unsafe extern "system" fn popup_wndproc(
                 if key == 13 {
                     let target = inner.folder.items[i].target.clone();
                     drop(inner);
-                    post_action(AppAction::ClosePopup);
+                    post_action(AppAction::ClosePopup(hwnd));
                     launch_target(&target);
                     return LRESULT(0);
                 }
@@ -486,7 +509,7 @@ unsafe extern "system" fn popup_wndproc(
                 return LRESULT(0);
             }
             if wparam.0 == VK_ESCAPE.0 as usize {
-                post_action(AppAction::ClosePopup);
+                post_action(AppAction::ClosePopup(hwnd));
                 return LRESULT(0);
             }
         }
@@ -495,7 +518,7 @@ unsafe extern "system" fn popup_wndproc(
             if active == WA_INACTIVE {
                 let suppress = cell.borrow().suppress_deactivate;
                 if !suppress {
-                    post_action(AppAction::ClosePopup);
+                    post_action(AppAction::ClosePopup(hwnd));
                 }
             }
             return LRESULT(0);
@@ -633,7 +656,7 @@ unsafe extern "system" fn popup_wndproc(
                     let target = item.target.clone();
                     drop(inner);
                     launch_target(&target);
-                    post_action(AppAction::ClosePopup);
+                    post_action(AppAction::ClosePopup(hwnd));
                     return LRESULT(0);
                 }
             }
@@ -662,7 +685,7 @@ unsafe extern "system" fn popup_wndproc(
                 match cmd {
                     1 => {
                         launch_target(&target);
-                        post_action(AppAction::ClosePopup);
+                        post_action(AppAction::ClosePopup(hwnd));
                     }
                     2 => open_file_location(&target),
                     3 => post_action(AppAction::RemoveItem {

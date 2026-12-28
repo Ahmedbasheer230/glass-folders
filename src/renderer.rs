@@ -298,7 +298,7 @@ pub fn draw_frosted_glass_card(
         let tr = style.tint_color[0] as f32 / 255.0;
         let tg = style.tint_color[1] as f32 / 255.0;
         let tb = style.tint_color[2] as f32 / 255.0;
-        let ta = style.tint_opacity.clamp(0.04, 0.88);
+        let ta = style.tint_opacity.clamp(0.04, 0.94);
         if let Ok(tint_brush) = ctx.CreateSolidColorBrush(&color(tr, tg, tb, ta), None) {
             ctx.FillRectangle(&rr.rect, &tint_brush);
         }
@@ -356,18 +356,19 @@ fn draw_specular_card_rim(
         } else {
             style.border_opacity
         };
+        let [r, g, b] = style.rim_color.map(|v| v as f32 / 255.);
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: color(1.0, 1.0, 1.0, (base_a * 1.60).min(0.92)),
+                color: color(r, g, b, (base_a * 1.60).min(0.92)),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.45,
-                color: color(1.0, 1.0, 1.0, base_a * 0.37),
+                color: color(r, g, b, base_a * 0.37),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: color(1.0, 1.0, 1.0, (base_a * 0.85).min(0.75)),
+                color: color(r, g, b, (base_a * 0.85).min(0.75)),
             },
         ];
         if let Ok(stop_collection) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -471,13 +472,9 @@ pub fn render_folder(
             state.is_drop_target || state.resize_mode,
         );
 
-        let tile_radius = if metrics.tile_w < 46.0 {
-            (metrics.tile_w * 0.28).clamp(6.0, 12.0)
-        } else if metrics.cols >= 3 || metrics.rows >= 3 {
-            (style.tile_corner_radius * 0.78).clamp(8.0, metrics.tile_w * 0.34)
-        } else {
-            (style.tile_corner_radius * 1.15).clamp(12.0, metrics.tile_w * 0.32)
-        };
+        let tile_radius = style
+            .tile_corner_radius
+            .min(metrics.tile_w.min(metrics.tile_h) * 0.45);
 
         let cap = metrics.capacity();
         let has_overflow = metrics.has_overflow(folder.items.len());
@@ -636,8 +633,8 @@ pub fn render_folder(
                         );
                     }
                 } else {
-                    // Tighter icon padding so icons look bold & large inside each glass tile
-                    let icon_pad = (slot.w * 0.105).round();
+                    // Icon sizing does not change hit targets.
+                    let icon_pad = (slot.w * (1. - style.icon_size as f32 / 100.) * 0.5).round();
                     let irect = inset_rect(slot, icon_pad, icon_pad);
                     if let Some(bmp) = icons.get_or_load(ctx, &folder.items[idx].target) {
                         let drect = to_d2d_rect(irect);
@@ -919,7 +916,7 @@ pub fn render_popup(
         ctx.SetTransform(&Matrix3x2::identity());
 
         let mut popup_style = style;
-        popup_style.tint_opacity = (style.tint_opacity + 0.12).min(0.65);
+        popup_style.tint_opacity = (style.tint_opacity + 0.12).min(0.94);
         draw_frosted_glass_card(
             ctx,
             backdrop,
@@ -1039,8 +1036,8 @@ pub fn render_popup(
 
             let rr = D2D1_ROUNDED_RECT {
                 rect: to_d2d_rect(icon_tile),
-                radiusX: 14.0,
-                radiusY: 14.0,
+                radiusX: style.tile_corner_radius.min(icon_tile.w * 0.45),
+                radiusY: style.tile_corner_radius.min(icon_tile.h * 0.45),
             };
             if let Ok(b) = ctx.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, fill_a), None) {
                 ctx.FillRoundedRectangle(&rr, &b);
@@ -1051,7 +1048,8 @@ pub fn render_popup(
 
             let alpha = if is_drag_src { 0.35 } else { 1.0 };
             if let Some(bmp) = icons.get_or_load(ctx, &item.target) {
-                let irect = inset_rect(icon_tile, icon_tile.w * 0.12, icon_tile.h * 0.12);
+                let pad = icon_tile.w * (1. - style.icon_size as f32 / 100.) * 0.5;
+                let irect = inset_rect(icon_tile, pad, pad);
                 let drect = to_d2d_rect(irect);
                 ctx.DrawBitmap(
                     &bmp,

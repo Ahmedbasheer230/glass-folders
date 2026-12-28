@@ -174,12 +174,7 @@ impl TrayIcon {
             let _ = AppendMenuW(new_sub, MF_STRING, 2007, w!("Smart folder from directory…"));
             let _ = AppendMenuW(menu, MF_POPUP, new_sub.0 as usize, w!("New Folder"));
             let _ = AppendMenuW(menu, MF_POPUP, scale_sub.0 as usize, w!("Card Size"));
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                TRAY_SETTINGS as usize,
-                w!("Appearance Settings…"),
-            );
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS as usize, w!("Settings…"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(
                 menu,

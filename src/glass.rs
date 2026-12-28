@@ -235,107 +235,95 @@ impl GlassSurface {
         }
     }
 
-    /// Runs a native DWM GPU-composited spring open transition (60/120/144/240 FPS)
-    /// directly on the Windows.UI.Composition visual without CPU redraws.
-    pub fn animate_popup_open(&self, origin_dx_px: f32, origin_dy_px: f32) {
-        let cx = self.width_px as f32 * 0.5;
-        let cy = self.height_px as f32 * 0.5;
-        let _ = self
-            .content_visual
-            .SetCenterPoint(Vector3::new(cx, cy, 0.0));
-
-        // Springy cubic-bezier overshoot for scale & glide, crisp ease-out for opacity
-        if let (Ok(spring_ease), Ok(fade_ease)) = (
-            self.compositor
-                .CreateCubicBezierEasingFunction(Vector2::new(0.22, 1.16), Vector2::new(0.36, 1.0)),
-            self.compositor
-                .CreateCubicBezierEasingFunction(Vector2::new(0.0, 0.0), Vector2::new(0.25, 1.0)),
-        ) {
-            let dur_open = TimeSpan {
-                Duration: 260 * 10_000, // 260ms
-            };
-            let dur_fade = TimeSpan {
-                Duration: 180 * 10_000, // 180ms
-            };
-
-            if let Ok(scale_anim) = self.compositor.CreateVector3KeyFrameAnimation() {
-                let _ = scale_anim.InsertKeyFrame(0.0, Vector3::new(0.55, 0.55, 1.0));
-                let _ = scale_anim.InsertKeyFrameWithEasingFunction(
-                    1.0,
-                    Vector3::new(1.0, 1.0, 1.0),
-                    &spring_ease,
-                );
-                let _ = scale_anim.SetDuration(dur_open);
-                let _ = self.content_visual.StartAnimation(h!("Scale"), &scale_anim);
-            }
-
-            if let Ok(offset_anim) = self.compositor.CreateVector3KeyFrameAnimation() {
-                let _ =
-                    offset_anim.InsertKeyFrame(0.0, Vector3::new(origin_dx_px, origin_dy_px, 0.0));
-                let _ = offset_anim.InsertKeyFrameWithEasingFunction(
-                    1.0,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    &spring_ease,
-                );
-                let _ = offset_anim.SetDuration(dur_open);
-                let _ = self
-                    .content_visual
-                    .StartAnimation(h!("Offset"), &offset_anim);
-            }
-
-            if let Ok(op_anim) = self.compositor.CreateScalarKeyFrameAnimation() {
-                let _ = op_anim.InsertKeyFrame(0.0, 0.0);
-                let _ = op_anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &fade_ease);
-                let _ = op_anim.SetDuration(dur_fade);
-                let _ = self.content_visual.StartAnimation(h!("Opacity"), &op_anim);
-            }
+    /// Animate only the composited visual. Replacing a running animation without
+    /// a zero keyframe starts from the current presentation value on close.
+    pub fn animate_popup(
+        &self,
+        motion: crate::motion::Motion,
+        origin: (f32, f32),
+        closing: bool,
+    ) -> u32 {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+        };
+        let mut enabled = windows::Win32::Foundation::BOOL(1);
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(std::ptr::addr_of_mut!(enabled).cast()),
+                Default::default(),
+            );
         }
+        let Some(t) = motion.transition(
+            (self.width_px as f32, self.height_px as f32),
+            origin,
+            closing,
+            enabled.as_bool(),
+        ) else {
+            return 0;
+        };
+        if self.run_popup(&t, closing).is_err() {
+            let _ = self.content_visual.StopAnimation(h!("Scale"));
+            let _ = self.content_visual.StopAnimation(h!("Opacity"));
+            let _ = self.content_visual.SetScale(Vector3::new(1., 1., 1.));
+            let _ = self.content_visual.SetOpacity(1.);
+            return 0;
+        }
+        t.ms
     }
 
-    /// Runs a native DWM GPU-composited shrink-back & fade-out close transition.
-    pub fn animate_popup_close(&self, origin_dx_px: f32, origin_dy_px: f32) {
-        let cx = self.width_px as f32 * 0.5;
-        let cy = self.height_px as f32 * 0.5;
-        let _ = self
-            .content_visual
-            .SetCenterPoint(Vector3::new(cx, cy, 0.0));
-
-        if let Ok(ease) = self
-            .compositor
-            .CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(0.85, 1.0))
-        {
-            let dur = TimeSpan {
-                Duration: 165 * 10_000, // 165ms
-            };
-
-            if let Ok(scale_anim) = self.compositor.CreateVector3KeyFrameAnimation() {
-                let _ = scale_anim.InsertKeyFrameWithEasingFunction(
-                    1.0,
-                    Vector3::new(0.62, 0.62, 1.0),
-                    &ease,
-                );
-                let _ = scale_anim.SetDuration(dur);
-                let _ = self.content_visual.StartAnimation(h!("Scale"), &scale_anim);
+    fn run_popup(&self, t: &crate::motion::Transition, closing: bool) -> Result<()> {
+        let c = &self.compositor;
+        let v = &self.content_visual;
+        let duration = |ms: u32| TimeSpan {
+            Duration: i64::from(ms) * 10_000,
+        };
+        let ease = if closing {
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.38, 0.), Vector2::new(0.82, 0.62))?
+        } else {
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.18, 0.82), Vector2::new(0.25, 1.))?
+        };
+        if t.scale != (1., 1.) {
+            v.SetCenterPoint(Vector3::new(t.pivot.0, t.pivot.1, 0.))?;
+            let scale = c.CreateVector3KeyFrameAnimation()?;
+            let small = Vector3::new(t.scale.0, t.scale.1, 1.);
+            let full = Vector3::new(1., 1., 1.);
+            if closing {
+                scale.InsertKeyFrameWithEasingFunction(1., small, &ease)?;
+            } else {
+                scale.InsertKeyFrame(0., small)?;
+                if t.spring {
+                    // Settle inward rather than overshooting the HWND boundary.
+                    scale.InsertKeyFrameWithEasingFunction(0.61, full, &ease)?;
+                    let settle = 1. - (1. - t.scale.0) * 0.049;
+                    let soft = c.CreateCubicBezierEasingFunction(
+                        Vector2::new(0.42, 0.),
+                        Vector2::new(0.58, 1.),
+                    )?;
+                    scale.InsertKeyFrameWithEasingFunction(
+                        0.79,
+                        Vector3::new(settle, settle, 1.),
+                        &soft,
+                    )?;
+                }
+                scale.InsertKeyFrameWithEasingFunction(1., full, &ease)?;
             }
-
-            if let Ok(offset_anim) = self.compositor.CreateVector3KeyFrameAnimation() {
-                let _ = offset_anim.InsertKeyFrameWithEasingFunction(
-                    1.0,
-                    Vector3::new(origin_dx_px * 0.7, origin_dy_px * 0.7, 0.0),
-                    &ease,
-                );
-                let _ = offset_anim.SetDuration(dur);
-                let _ = self
-                    .content_visual
-                    .StartAnimation(h!("Offset"), &offset_anim);
-            }
-
-            if let Ok(op_anim) = self.compositor.CreateScalarKeyFrameAnimation() {
-                let _ = op_anim.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
-                let _ = op_anim.SetDuration(dur);
-                let _ = self.content_visual.StartAnimation(h!("Opacity"), &op_anim);
-            }
+            scale.SetDuration(duration(t.ms))?;
+            v.StartAnimation(h!("Scale"), &scale)?;
         }
+        let alpha = c.CreateScalarKeyFrameAnimation()?;
+        if !closing {
+            alpha.InsertKeyFrame(0., 0.)?;
+        }
+        alpha.InsertKeyFrameWithEasingFunction(1., if closing { 0. } else { 1. }, &ease)?;
+        let fade_ms = if closing || t.scale == (1., 1.) {
+            t.ms
+        } else {
+            t.ms * 3 / 4
+        };
+        alpha.SetDuration(duration(fade_ms))?;
+        v.StartAnimation(h!("Opacity"), &alpha)
     }
 }
 

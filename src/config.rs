@@ -1,3 +1,4 @@
+use crate::motion::Motion;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,12 @@ impl CardScale {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct GlassStyle {
+    pub motion: Motion,
+    pub open_on_click: bool,
+    pub rim_color: [u8; 3],
+    pub icon_size: u8,
     pub blur_radius: f32,
     pub tint_color: [u8; 3],
     pub tint_opacity: f32,
@@ -40,6 +46,10 @@ pub struct GlassStyle {
 impl Default for GlassStyle {
     fn default() -> Self {
         Self {
+            motion: Motion::default(),
+            open_on_click: false,
+            rim_color: [255; 3],
+            icon_size: 79,
             blur_radius: 18.0,
             tint_color: [24, 26, 32],
             tint_opacity: 0.22,
@@ -54,19 +64,62 @@ impl Default for GlassStyle {
 pub struct GlassOverride {
     pub tint_color: Option<[u8; 3]>,
     pub tint_opacity: Option<f32>,
+    pub blur_radius: Option<f32>,
+    pub border_opacity: Option<f32>,
+    pub corner_radius: Option<f32>,
+    pub tile_corner_radius: Option<f32>,
+    pub rim_color: Option<[u8; 3]>,
+    pub icon_size: Option<u8>,
+    pub open_on_click: Option<bool>,
+    pub motion: Option<Motion>,
 }
 
 impl GlassStyle {
     pub fn with_override(mut self, ov: Option<&GlassOverride>) -> Self {
         if let Some(o) = ov {
-            if let Some(c) = o.tint_color {
-                self.tint_color = c;
+            if let Some(v) = o.tint_color {
+                self.tint_color = v;
             }
-            if let Some(op) = o.tint_opacity {
-                self.tint_opacity = op.clamp(0.05, 0.92);
+            if let Some(v) = o.tint_opacity {
+                self.tint_opacity = v;
+            }
+            if let Some(v) = o.blur_radius {
+                self.blur_radius = v;
+            }
+            if let Some(v) = o.border_opacity {
+                self.border_opacity = v;
+            }
+            if let Some(v) = o.corner_radius {
+                self.corner_radius = v;
+            }
+            if let Some(v) = o.tile_corner_radius {
+                self.tile_corner_radius = v;
+            }
+            if let Some(v) = o.rim_color {
+                self.rim_color = v;
+            }
+            if let Some(v) = o.icon_size {
+                self.icon_size = v;
+            }
+            if let Some(v) = o.open_on_click {
+                self.open_on_click = v;
+            }
+            if let Some(v) = o.motion {
+                self.motion = v;
             }
         }
         self
+    }
+    fn valid(self) -> bool {
+        self.motion.valid()
+            && (50..=96).contains(&self.icon_size)
+            && (0.0..=100.).contains(&self.blur_radius)
+            && [self.corner_radius, self.tile_corner_radius]
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.)
+            && [self.tint_opacity, self.border_opacity]
+                .iter()
+                .all(|v| (0.0..=1.).contains(v))
     }
 }
 
@@ -317,23 +370,16 @@ impl AppConfig {
             .insert(old, std::mem::replace(&mut self.folders, next));
     }
     pub fn validate(&self) -> bool {
-        self.glass.corner_radius.is_finite()
-            && self.glass.tile_corner_radius.is_finite()
+        self.glass.valid()
             && !self.workspaces.contains_key(&self.active)
             && (1..=1024).contains(&self.snap_grid)
-            && (0.0..=100.0).contains(&self.glass.blur_radius)
-            && [self.glass.tint_opacity, self.glass.border_opacity]
-                .iter()
-                .all(|v| (0.0..=1.0).contains(v))
             && [&self.folders]
                 .into_iter()
                 .chain(self.workspaces.values())
                 .all(|folders| {
                     let mut ids = std::collections::HashSet::new();
                     folders.iter().all(|f| {
-                        f.style_override
-                            .and_then(|o| o.tint_opacity)
-                            .is_none_or(|v| v.is_finite())
+                        self.glass.with_override(f.style_override.as_ref()).valid()
                             && ids.insert(&f.id)
                             && (1..=32).contains(&f.grid.rows)
                             && (1..=32).contains(&f.grid.cols)
@@ -422,6 +468,11 @@ mod tests {
         cfg.folders[0].style_override = Some(GlassOverride {
             tint_color: Some([10, 40, 80]),
             tint_opacity: Some(0.55),
+            motion: Some(Motion {
+                open_ms: 410,
+                ..Default::default()
+            }),
+            ..Default::default()
         });
 
         let text = toml::to_string_pretty(&cfg).expect("serialize");
@@ -429,6 +480,28 @@ mod tests {
         assert_eq!(cfg, parsed);
     }
 
+    #[test]
+    fn legacy_tint_inherits_motion_and_invalid_workspace_is_rejected() {
+        let mut cfg: AppConfig =
+            toml::from_str("folders = []\n[glass]\ntint_color = [12,22,32]").unwrap();
+        let ov: GlassOverride = toml::from_str("tint_opacity = 0.4").unwrap();
+        cfg.glass.motion.open_ms = 360;
+        let style = cfg.glass.with_override(Some(&ov));
+        assert_eq!(style.motion.open_ms, 360);
+        assert_eq!(style.tint_color, [12, 22, 32]);
+        assert_eq!(style.tint_opacity, 0.4);
+        cfg.folders
+            .push(FolderConfig::new("Home", 0, 0, GridLayout::default()));
+        cfg.folders[0].style_override = Some(GlassOverride {
+            motion: Some(Motion {
+                strength: 101,
+                ..Default::default()
+            }),
+            ..ov
+        });
+        cfg.switch("Work".into());
+        assert!(!cfg.validate());
+    }
     #[test]
     fn refuses_corrupt_config() {
         let tmp = std::env::temp_dir().join(Uuid::new_v4().to_string());

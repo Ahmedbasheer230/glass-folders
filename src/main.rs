@@ -9,6 +9,7 @@ mod desktop;
 mod folder_window;
 mod glass;
 mod icons;
+mod motion;
 mod popup_window;
 mod renderer;
 mod settings_window;
@@ -169,8 +170,8 @@ impl AppController {
                 &action,
                 AppAction::Tools(2001)
                     | AppAction::OpenPopup(_)
-                    | AppAction::ClosePopup
-                    | AppAction::DestroyPopupNow
+                    | AppAction::ClosePopup(_)
+                    | AppAction::DestroyPopupNow(_)
                     | AppAction::OpenGlobalSettings
                     | AppAction::OpenFolderOverrideSettings(_)
             ))
@@ -203,7 +204,7 @@ impl AppController {
             AppAction::OpenPopup(fid) => {
                 if let Some(old) = self.popup.take() {
                     let same = old.folder_id == fid;
-                    if same {
+                    if same && !old.closing() {
                         old.start_close();
                         self.popup = Some(old);
                         return;
@@ -231,12 +232,15 @@ impl AppController {
                     );
                 }
             }
-            AppAction::ClosePopup => {
-                if let Some(ref popup) = self.popup {
+            AppAction::ClosePopup(hwnd) => {
+                if let Some(popup) = self.popup.as_ref().filter(|p| p.hwnd == hwnd) {
                     popup.start_close();
                 }
             }
-            AppAction::DestroyPopupNow => {
+            AppAction::DestroyPopupNow(hwnd) => {
+                if self.popup.as_ref().is_none_or(|p| p.hwnd != hwnd) {
+                    return;
+                }
                 if let Some(old) = self.popup.take() {
                     old.close();
                 }
@@ -449,7 +453,13 @@ impl AppController {
                     self.config.glass,
                     self.config.snap_grid,
                     None,
-                    "Appearance".into(),
+                    "Settings".into(),
+                    None,
+                    self.config
+                        .folders
+                        .iter()
+                        .find(|f| f.style_override.and_then(|o| o.motion).is_none())
+                        .map(|f| f.id.clone()),
                 );
             }
             AppAction::OpenFolderOverrideSettings(folder_id) => {
@@ -459,8 +469,10 @@ impl AppController {
                         self.gfx.clone(),
                         effective,
                         self.config.snap_grid,
+                        Some(folder_id.clone()),
+                        format!("Settings  /  {}", fc.title),
+                        fc.style_override,
                         Some(folder_id),
-                        format!("Tint · {}", fc.title),
                     );
                 }
             }
@@ -758,7 +770,7 @@ fn desktop_smoke() {
         let hwnd = app.popup.as_ref().unwrap().hwnd;
         SendMessageW(hwnd, WM_KEYDOWN, WPARAM(39), LPARAM(0));
         SendMessageW(hwnd, WM_MOUSEWHEEL, WPARAM(120 << 16), LPARAM(0));
-        app.handle_action(AppAction::DestroyPopupNow);
+        app.handle_action(AppAction::DestroyPopupNow(hwnd));
         app.handle_action(AppAction::OpenGlobalSettings);
         let panel = FindWindowW(w!("GlassFoldersAppearance"), None).unwrap();
         let mut pid = 0;
